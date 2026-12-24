@@ -75,7 +75,8 @@ impl<DI, CommE, MODE> Mmc5983<DI, MODE>
 where
     DI: ReadData<Error = Error<CommE>> + WriteData<Error = Error<CommE>>,
 {
-    /// Initialize the device
+    /// Legacy initialization without reset/OTP timing guarantees.
+    #[deprecated(note = "Use init_with_delay to wait for reset and OTP loading")]
     pub async fn init(&mut self) -> Result<(), Error<CommE>> {
         let product_id = self.product_id().await?;
         if !product_id.is_correct() {
@@ -91,11 +92,34 @@ where
         self.set_bandwidth(BandwidthMode::Hz100).await
     }
 
+    /// Initialize with the required delays after reset and OTP loading.
+    pub async fn init_with_delay<D: DelayNs>(&mut self, delay: &mut D) -> Result<(), Error<CommE>> {
+        let product_id = self.product_id().await?;
+        if !product_id.is_correct() {
+            return Err(Error::InvalidId(product_id));
+        }
+        self.software_reset().await?;
+        delay.delay_ms(20).await;
+        self.read_otp().await?;
+        delay.delay_ms(20).await;
+        self.enable_meas_done_interrupt().await?;
+        self.set_bandwidth(BandwidthMode::Hz100).await?;
+        self.set(delay).await?;
+        delay.delay_ms(1).await;
+        let reg = self.ctrl_reg0 | InternalControl0::AUTO_SR;
+        self.iface.write_register(reg).await?;
+        self.ctrl_reg0 = reg;
+        Ok(())
+    }
+
     /// Software reset
     async fn software_reset(&mut self) -> Result<(), Error<CommE>> {
         let reg = self.ctrl_reg1 | InternalControl1::SW_RST;
         self.iface.write_register(reg).await?;
+        self.ctrl_reg0 = InternalControl0::default();
         self.ctrl_reg1 = InternalControl1::default();
+        self.ctrl_reg2 = InternalControl2::default();
+        self.ctrl_reg3 = InternalControl3::default();
         Ok(())
     }
 
@@ -103,7 +127,7 @@ where
     async fn read_otp(&mut self) -> Result<(), Error<CommE>> {
         let reg = self.ctrl_reg0 | InternalControl0::OTP_READ;
         self.iface.write_register(reg).await?;
-        self.ctrl_reg0 = reg;
+        // OTP_READ is a self-clearing command, not persistent configuration.
         Ok(())
     }
 
@@ -253,9 +277,10 @@ where
 
         let offset = self.offset;
         Ok(MagneticField {
-            x: raw.x_raw() - offset.x,
-            y: raw.y_raw() - offset.y,
-            z: raw.z_raw() - offset.z,
+            // Preserve the offset-binary representation expected by *_gauss().
+            x: (raw.x_raw() as i32 - offset.x as i32 + 131_072) as u32,
+            y: (raw.y_raw() as i32 - offset.y as i32 + 131_072) as u32,
+            z: (raw.z_raw() as i32 - offset.z as i32 + 131_072) as u32,
         })
     }
 }
@@ -302,14 +327,21 @@ where
         async(cfg(feature = "async"), keep_self,)
     )]
     async fn magnetic_field_inner(&mut self) -> nb::Result<MagneticField, Error<CommE>> {
-        let status = self.status().await?;
-        if status.meas_done() {
-            Ok(self.read_magnetic_field().await?)
-        } else {
-            // Trigger new measurement
+        // Track the in-flight measurement so polling never restarts it.
+        if !self.ctrl_reg0.contains(InternalControl0::TM_M) {
+            self.iface
+                .write_register(crate::types::StatusFlags::MEAS_M_DONE)
+                .await?;
             let reg = self.ctrl_reg0 | InternalControl0::TM_M;
             self.iface.write_register(reg).await?;
-            Err(nb::Error::WouldBlock)
+            self.ctrl_reg0 = reg;
+            return Err(nb::Error::WouldBlock);
         }
+        if !self.status().await?.meas_done() {
+            return Err(nb::Error::WouldBlock);
+        }
+        let field = self.read_magnetic_field().await?;
+        self.ctrl_reg0.remove(InternalControl0::TM_M);
+        Ok(field)
     }
 }

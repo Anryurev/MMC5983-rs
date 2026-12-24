@@ -96,19 +96,19 @@ impl MagneticField {
     /// Magnetic field in X-direction in Gauss with proper scaling
     #[inline]
     pub fn x_gauss(&self) -> f32 {
-        self.x_raw() as i32 as f32 * Self::COUNTS_TO_GAUSS
+        (self.x_raw() as i32 - 131_072) as f32 * Self::COUNTS_TO_GAUSS
     }
 
     /// Magnetic field in Y-direction in Gauss with proper scaling
     #[inline]
     pub fn y_gauss(&self) -> f32 {
-        self.y_raw() as i32 as f32 * Self::COUNTS_TO_GAUSS
+        (self.y_raw() as i32 - 131_072) as f32 * Self::COUNTS_TO_GAUSS
     }
 
     /// Magnetic field in Z-direction in Gauss with proper scaling
     #[inline]
     pub fn z_gauss(&self) -> f32 {
-        self.z_raw() as i32 as f32 * Self::COUNTS_TO_GAUSS
+        (self.z_raw() as i32 - 131_072) as f32 * Self::COUNTS_TO_GAUSS
     }
 
     /// Magnetic field in X-, Y- and Z-directions in Gauss.

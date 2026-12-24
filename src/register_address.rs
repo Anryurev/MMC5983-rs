@@ -12,6 +12,22 @@ pub trait RegWrite<D = u8>: RegRead<D> {
     fn data(&self) -> D;
 }
 
+// Status flags are cleared by writing one to the corresponding bit.
+impl RegRead for StatusFlags {
+    type Output = Self;
+    const ADDR: u8 = 0x08;
+
+    fn from_data(data: u8) -> Self {
+        Self::from_bits_truncate(data)
+    }
+}
+
+impl RegWrite for StatusFlags {
+    fn data(&self) -> u8 {
+        self.bits()
+    }
+}
+
 macro_rules! register {
     (@impl_reg_read $ty:ident, $addr:literal, $output:ty) => {
         impl RegRead for $ty {
